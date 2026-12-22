@@ -1118,8 +1118,8 @@ func runSelfTest() {
     check(treeQuestion.contains("Folders: 2, in ~/Ai Projects/Real Woo AI/.claude/worktrees. The biggest: agent-a1 (900 MB), agent-a2 (700 MB).")
           && treeQuestion.contains("of disk space") && treeQuestion.contains(Copy.askButton(finishedTrees?.action)),
           "a worktree row names the folder its copies share, from ~, and the biggest ones")
-    check(Ask.question([finishedTrees, finishedTrees].compactMap { $0 }, sample: nil, home: home).contains("Folders: 2, in ~/Ai Projects/Real Woo AI/.claude/worktrees.\n"),
-          "among many rows it only counts them")
+    check(Ask.question([finishedTrees, finishedTrees].compactMap { $0 }, sample: nil, home: home, brief: true).contains("Folders: 2, in ~/Ai Projects/Real Woo AI/.claude/worktrees.\n"),
+          "told in short, it only counts them")
     check(Ask.commonParent(["/a/b/c1", "/a/b/x/c2"]) == "/a/b" && Ask.commonParent(["/a/b/c1", "/d/c2"]) == "/", "the shared folder is the deepest one holding them all")
     let tricky = one + " a+b & c=d #e %f 100%"
     let link = Ask.url(tricky, app: true)
@@ -1127,19 +1127,42 @@ func runSelfTest() {
     check(link.scheme == "claude" && link.host == "claude.ai" && link.path == "/new" && query.first { $0.name == "q" }?.value == tricky
           && query.contains { $0.name == "surface" && $0.value == "chat" } && !link.absoluteString.contains("+"), "the question rides whole in the Claude app's own new-chat link")
     check(Ask.url("hi there", app: false).absoluteString == "https://claude.ai/new?q=hi%20there", "without the Claude app it opens claude.ai")
-    let all = Ask.question(everything, sample: Fixtures.history(Fixtures.heavy).last, home: home)
-    check(all.count <= Ask.limit && all.hasPrefix(Copy.askMany(everything.count)) && all.contains("\n\n1. ") && all.hasSuffix(Copy.askEnd),
-          "every row at once fits one message: \(all.count) characters for \(everything.count) rows")
+    let numbered = { (q: String, n: Int) in (1...n).allSatisfy { q.contains("\n\n\($0). ") } }
+    let heavySample = Fixtures.history(Fixtures.heavy).last
+    let all = Ask.question(everything, sample: heavySample, home: home)
+    check(all.hasPrefix(Copy.askMany(everything.count)) && numbered(all, everything.count) && all.hasSuffix(Copy.askEnd), "the whole question holds every row")
+    check(Ask.handoff([everything[0]], sample: heavySample, home: home, app: true) == Ask.Handoff(message: Ask.question([everything[0]], sample: heavySample, home: home)),
+          "a question that fits goes in the link whole, and the clipboard is left alone")
+    // Grow the list: at every length each row is in the link, or all of them are on the clipboard.
+    let pool = Array(repeating: everything, count: 8).flatMap { $0 }
+    for app in [true, false] {
+        var linked = 0, squeezed = 0, pasted = 0
+        for n in stride(from: 4, through: pool.count, by: 8) {
+            let rows = Array(pool.prefix(n))
+            let h = Ask.handoff(rows, sample: heavySample, home: home, app: app)
+            let whole = Ask.question(rows, sample: heavySample, home: home)
+            if !Ask.fits(h.message, app: app) || (h.clipboard == nil ? !numbered(h.message, n) || !h.message.hasSuffix(Copy.askEnd) : h.clipboard != whole) {
+                check(false, "\(n) rows lose nothing on the way to \(app ? "the Claude app" : "claude.ai")")
+            }
+            if h.clipboard != nil { pasted += 1 } else if h.message == whole { linked += 1 } else { squeezed += 1 }
+        }
+        check(linked > 0 && pasted > 0, "no row is lost at any length, \(app ? "app" : "web"): \(linked) whole, \(squeezed) shortened, \(pasted) by clipboard")
+    }
     check(!all.contains("—") && !all.contains("!") && !all.contains("/Users/me"), "the question is plain words and never names the home folder")
-    let lots = Ask.question(Array(repeating: everything, count: 4).flatMap { $0 }, sample: nil, home: home)
-    check(lots.count <= Ask.limit && lots.contains(" more that didn't fit"), "rows past the limit are counted, not dropped quietly: \(lots.count)")
+    let shortened = (20...60).compactMap { n -> Ask.Handoff? in
+        let rows = Array(repeating: finishedTrees, count: n).compactMap { $0 }
+        let h = Ask.handoff(rows, sample: nil, home: home, app: true)
+        return h.clipboard == nil && h.message != Ask.question(rows, sample: nil, home: home) && numbered(h.message, n) ? h : nil
+    }
+    check(!shortened.isEmpty && shortened.allSatisfy { Ask.fits($0.message, app: true) && $0.message.hasSuffix(Copy.askEnd) },
+          "between the two, later rows are told in short and none is dropped: \(shortened.count) lengths")
     let wide = everything.map { f in
         Finding(id: f.id, keepKey: f.keepKey, group: f.group, name: "東京の" + f.name, why: String(repeating: "日本語の説明 ", count: 9), bytes: f.bytes,
                 action: f.action, undoLabel: f.undoLabel, link: f.link, iconPath: f.iconPath, symbol: f.symbol)
     }
-    let wideQuestion = Ask.question(wide, sample: nil, home: home)
-    check(Ask.url(wideQuestion, app: false).absoluteString.utf8.count <= Ask.linkLimit + 40 && wideQuestion.contains(" more that didn't fit"),
-          "text that grows when escaped still fits a link: \(Ask.url(wideQuestion, app: false).absoluteString.utf8.count) bytes")
+    let wideHandoff = Ask.handoff(wide, sample: nil, home: home, app: false)
+    check(Ask.url(wideHandoff.message, app: false).absoluteString.utf8.count <= Ask.linkLimit + 40 && wideHandoff.clipboard == Ask.question(wide, sample: nil, home: home),
+          "text that grows when escaped goes by clipboard rather than an over-long link")
     let buttons: [Finding.Action?] = [nil, .emptyTrash, .restart, .stopBackup, .deleteRuntime(id: "x"), .deleteDevice(udid: "y"), .endSessions([]), .trashAll([]),
                                       .sigtermAll([]), .trash(path: "/x"), .shutdownSim(udid: "u"), .deleteUnavailableSims]
     check(buttons.allSatisfy { let s = Copy.askButton($0); return !s.contains("—") && !s.contains("!") && s.hasSuffix(".") }, "every button is told in plain words")

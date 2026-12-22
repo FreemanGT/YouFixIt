@@ -82,9 +82,11 @@ if CommandLine.arguments.contains("--scan") {
                 let ready = ask == "all" ? engine.diskReady && Rules.spans(engine.samples, engine.tuning.idle) : !rows.isEmpty
                 if ready {
                     guard !rows.isEmpty else { print("nothing to ask about"); exit(0) }
-                    let q = Ask.question(rows, sample: s)
+                    let h = Ask.handoff(rows, sample: s, app: true)
+                    let q = h.message
                     print("question for \(rows.count) \(rows.count == 1 ? "row" : "rows"), \(q.count) characters, app link \(Ask.url(q, app: true).absoluteString.count) characters:\n")
                     print(q)
+                    if let list = h.clipboard { print("on the clipboard, \(list.count) characters:\n\n\(list)") }
                     if openAsk {
                         engine.ask(rows)
                         print("\nopened a new Claude chat with it")

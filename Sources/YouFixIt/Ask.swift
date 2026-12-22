@@ -5,10 +5,10 @@ import SwiftUI
 /// nothing here changes the Mac. The question carries what YouFixIt already knows (what the row is, what its button would
 /// do, the folders and command lines behind it), passed through `Redact` first.
 enum Ask {
-    /// The Claude app keeps the first 14,336 characters of a question, and a claude.ai link has to get past web servers,
-    /// which turn away very long addresses. Rows past either limit are counted, not described.
-    static let limit = 6000
-    /// The question as it travels, escaped: every character outside ASCII takes 6 to 12 bytes.
+    /// The Claude app keeps the first 14,336 UTF-16 units of a question and drops the rest without a word.
+    static let appLimit = 14_000
+    /// A claude.ai link has to get past web servers, which turn away very long addresses. Counted escaped: every
+    /// character outside ASCII takes 6 to 12 bytes.
     static let linkLimit = 12_000
     static let claudeApp = "com.anthropic.claudefordesktop"
 
@@ -18,7 +18,13 @@ enum Ask {
     static func open(_ rows: [Finding], sample: Sample?) {
         guard !rows.isEmpty, let probe = URL(string: "claude://claude.ai/new") else { return }
         let handler = NSWorkspace.shared.urlForApplication(toOpen: probe).flatMap { Bundle(url: $0)?.bundleIdentifier }
-        NSWorkspace.shared.open(url(question(rows, sample: sample), app: handler == claudeApp))
+        let app = handler == claudeApp
+        let h = handoff(rows, sample: sample, app: app)
+        if let list = h.clipboard {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(list, forType: .string)
+        }
+        NSWorkspace.shared.open(url(h.message, app: app))
     }
 
     /// Letters, digits and -._~ stay as they are; everything else is escaped. The Claude app reads the link with
@@ -35,31 +41,55 @@ enum Ask {
 
     // MARK: - The question
 
-    /// What to answer, how YouFixIt acts, one block per row, and how to answer.
-    static func question(_ rows: [Finding], sample: Sample?, home: String = DiskScanner.home) -> String {
-        let many = rows.count > 1
-        var text = [many ? Copy.askMany(rows.count) : Copy.askOne, Copy.askHow].joined(separator: "\n\n")
-        let end = "\n\n" + Copy.askEnd
-        var size = escaped(text).utf8.count + escaped(end).utf8.count
-        for (i, f) in rows.enumerated() {
-            var lines = describe(f, sample: sample, home: home, brief: many)
-            if many { lines = ["\(i + 1). \(lines[0])"] + lines.dropFirst().map { "   \($0)" } }
-            let block = "\n\n" + lines.joined(separator: "\n")
-            let cost = escaped(block).utf8.count
-            // Room for the line that counts what is left out, unless this is the last row.
-            let reserve = i < rows.count - 1 ? 80 : 0
-            if text.count + block.count + end.count + reserve > limit || size + cost + reserve * 3 > linkLimit {
-                text += "\n\n" + Copy.askMore(rows.count - i)
-                break
-            }
-            text += block
-            size += cost
+    /// What the new chat opens with, and what waits on the clipboard when the whole question is too long for a link.
+    struct Handoff: Equatable {
+        let message: String
+        var clipboard: String?
+    }
+
+    static func fits(_ text: String, app: Bool) -> Bool {
+        app ? text.utf16.count <= appLimit : escaped(text).utf8.count <= linkLimit
+    }
+
+    /// Every row always reaches Claude. Rows are told in short, then in full from the top for as long as the link has
+    /// room. When even the short telling is too long, the full one goes on the clipboard and the chat asks for it.
+    static func handoff(_ rows: [Finding], sample: Sample?, home: String = DiskScanner.home, app: Bool) -> Handoff {
+        // Each row is described once in full and once in short: blanking secrets is the slow part.
+        let long = blocks(rows, sample: sample, home: home, brief: false)
+        let whole = assemble(long)
+        if fits(whole, app: app) { return Handoff(message: whole) }
+        let short = blocks(rows, sample: sample, home: home, brief: true)
+        var best: String?
+        var low = 0, high = rows.count - 1
+        while low <= high {
+            let mid = (low + high) / 2
+            let q = assemble(Array(long.prefix(mid) + short.dropFirst(mid)))
+            if fits(q, app: app) { best = q; low = mid + 1 } else { high = mid - 1 }
         }
-        return text + end
+        return best.map { Handoff(message: $0) } ?? Handoff(message: Copy.askPaste(rows.count), clipboard: whole)
+    }
+
+    /// The whole question, every row in full, or in short when `brief`.
+    static func question(_ rows: [Finding], sample: Sample?, home: String = DiskScanner.home, brief: Bool = false) -> String {
+        assemble(blocks(rows, sample: sample, home: home, brief: brief))
+    }
+
+    /// What to answer, how YouFixIt acts, one block per row, and how to answer.
+    private static func assemble(_ blocks: [String]) -> String {
+        ([blocks.count > 1 ? Copy.askMany(blocks.count) : Copy.askOne, Copy.askHow] + blocks + [Copy.askEnd]).joined(separator: "\n\n")
+    }
+
+    /// Each row as a block of text, numbered when there are several.
+    private static func blocks(_ rows: [Finding], sample: Sample?, home: String, brief: Bool) -> [String] {
+        rows.enumerated().map { i, f in
+            var lines = describe(f, sample: sample, home: home, brief: brief)
+            if rows.count > 1 { lines = ["\(i + 1). \(lines[0])"] + lines.dropFirst().map { "   \($0)" } }
+            return lines.joined(separator: "\n")
+        }
     }
 
     /// One row as plain lines: its name, where YouFixIt lists it and how big it is, YouFixIt's reason, what its button
-    /// does, then what it is on the Mac. `brief` (one row among many) keeps that last part to a line or two.
+    /// does, then what it is on the Mac. `brief` (when a long list has to fit a link) keeps that last part to a line or two.
     static func describe(_ f: Finding, sample: Sample?, home: String, brief: Bool = false) -> [String] {
         [Redact.text(f.name, home: home), Copy.askWhere(f.group, bytes: f.bytes, disk: onDisk(f)), Copy.askSays(Redact.text(f.why, home: home)),
          Copy.askButton(f.action)] + details(f, sample: sample, home: home, brief: brief)

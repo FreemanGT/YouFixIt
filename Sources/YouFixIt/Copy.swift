@@ -303,7 +303,11 @@ enum Copy {
     static let askHow = "How YouFixIt acts: folders it clears go to the Trash first, apps are quit the normal way so they can ask to save, programs get a polite stop signal, "
         + "and nothing is ever force-quit. Only buttons that say so delete anything for good."
     static let askEnd = "Tell me what I would lose and what to check first, if anything. Keep it short. I'll act with YouFixIt's own buttons."
-    static func askMore(_ n: Int) -> String { "And \(n) more that didn't fit in this message." }
+    /// What the chat opens with when the question is too long for a link and waits on the clipboard.
+    static func askPaste(_ n: Int) -> String {
+        "YouFixIt's full question about \(n == 1 ? "this item" : "these \(n) items") is too long to fill in here, so it's on the clipboard. "
+            + "Press Command-V to paste it below, then send.\n\n"
+    }
     static func askWhere(_ group: Finding.Group, bytes: UInt64, disk: Bool) -> String {
         let place = switch group {
         case .running: "Suggested to close, under Running now."
